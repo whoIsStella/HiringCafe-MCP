@@ -4,3 +4,13 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 # hiringcafe-cli stores auth under ~/.config/hiringcafe-cli; never copy it here.
+.env
+.env.*
+*.pem
+.venv-*/
+.vercel/
+dist/
+build/
+.ruff_cache/
+.mypy_cache/
+.coverage

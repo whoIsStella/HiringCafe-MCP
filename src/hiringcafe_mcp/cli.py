@@ -1,13 +1,55 @@
+"""Subprocess boundary for the pinned hiringcafe-cli."""
+
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
+
+# The CLI limits each external response to 8 MiB. Check its serialized output
+# before decoding as well, since list commands can combine multiple responses.
+MAX_JSON_BYTES = 8 * 1024 * 1024
+_EXIT_MESSAGES = {
+    1: "HiringCafe transport/API error",
+    2: "Invalid HiringCafe arguments/search state",
+    3: "HiringCafe rate limit reached",
+    4: "HiringCafe authentication required",
+    5: "Stored HiringCafe credential was rejected; re-authenticate",
+    6: "HiringCafe conflict or prerequisite missing; refresh state",
+}
+# No server bearer, unrelated service keys, login passwords or refresh-token
+# import variables. Saved reads use the CLI's own credential store.
+_CHILD_ENV = {
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "VIRTUAL_ENV",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "HIRINGCAFE_CONFIG_HOME",
+    "HIRINGCAFE_BASE_URL",
+    "HIRINGCAFE_CACHE_HOME",
+}
 
 
 @dataclass(slots=True)
@@ -18,65 +60,73 @@ class HiringCafeError(RuntimeError):
 
     def __str__(self) -> str:
         suffix = f" (exit {self.exit_code})" if self.exit_code is not None else ""
-        detail = f": {self.stderr.strip()}" if self.stderr.strip() else ""
+        detail = f": {self.stderr}" if self.stderr else ""
         return f"{self.message}{suffix}{detail}"
 
 
-def _binary() -> str:
+def _command() -> list[str]:
     binary = shutil.which("hiringcafe")
-    if not binary:
-        raise HiringCafeError(
-            "hiringcafe executable not found; install hiringcafe-cli==0.1.5"
-        )
-    return binary
+    if binary:
+        return [binary]
+    # Native Python deployments can bundle packages without console scripts.
+    if importlib.util.find_spec("hiringcafe_cli") is None:
+        raise HiringCafeError("hiringcafe executable not found; install hiringcafe-cli==0.2.1")
+    return [sys.executable, "-c", "from hiringcafe_cli import main; main()"]
 
 
-def run_json(args: Sequence[str], *, timeout: int = 60) -> Any:
-    """Run a hiringcafe CLI command without a shell and parse JSON stdout."""
-    try:
-        cmd = [_binary(), *args]
-    except HiringCafeError:
-        # Native Python deployments may bundle packages without console scripts.
-        if importlib.util.find_spec("hiringcafe_cli") is None:
-            raise
-        cmd = [sys.executable, "-c", "from hiringcafe_cli import main; import sys; sys.exit(main())", *args]
-    env = os.environ.copy()
-    if env.get("VERCEL"):
-        # The adapter owns the bounded read cache. Avoid duplicate filesystem
-        # caching and writes to a read-only home directory in the function.
-        env["HIRINGCAFE_NO_CACHE"] = "1"
+def _safe_detail(stderr: str | bytes) -> str:
+    # Upstream error messages can contain credentials, job data or request URLs.
+    text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
+    match = re.search(r"returned HTTP ([1-5][0-9]{2})\b", text)
+    if match:
+        return "Upstream HTTP " + match[1]
+    if "unrecognized HiringCafe" in text or "invalid HiringCafe MCP response" in text:
+        return "Unrecognized HiringCafe response"
+    return ""
+
+
+def _invalid_number(_: str) -> None:
+    raise ValueError("Not a JSON number")
+
+
+def run_json(args: Sequence[str], *, timeout: float = 60) -> dict[str, Any]:
+    """Run the CLI without a shell, an interactive stdin or a second cache."""
+    env = {key: value for key, value in os.environ.items() if key.upper() in _CHILD_ENV}
+    if os.getenv("VERCEL") and "PYTHONPATH" in os.environ:
+        # Vercel can install the bundled CLI outside the interpreter's site-packages.
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    env.update(HIRINGCAFE_NO_CACHE="1", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     try:
         proc = subprocess.run(
-            cmd,
+            [*_command(), *args],
+            stdin=subprocess.DEVNULL,
             check=False,
             capture_output=True,
-            text=True,
             timeout=timeout,
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
         raise HiringCafeError("HiringCafe command timed out") from exc
+    except (OSError, ValueError) as exc:
+        raise HiringCafeError("Could not start HiringCafe command") from exc
 
     if proc.returncode != 0:
-        messages = {
-            1: "HiringCafe transport/API error",
-            2: "Invalid HiringCafe arguments/search state",
-            3: "HiringCafe rate limit reached",
-            4: "HiringCafe authentication required",
-            5: "Stored HiringCafe credential was rejected; re-authenticate",
-            6: "HiringCafe conflict or prerequisite missing; refresh state",
-        }
         raise HiringCafeError(
-            messages.get(proc.returncode, "HiringCafe command failed"),
+            _EXIT_MESSAGES.get(proc.returncode, "HiringCafe command failed"),
             exit_code=proc.returncode,
-            stderr=proc.stderr,
+            stderr=_safe_detail(proc.stderr),
         )
 
+    if len(proc.stdout) > MAX_JSON_BYTES:
+        raise HiringCafeError("HiringCafe output exceeds the JSON size limit")
     try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise HiringCafeError(
-            "HiringCafe returned non-JSON output",
-            exit_code=proc.returncode,
-            stderr=proc.stderr,
-        ) from exc
+        raw = proc.stdout.decode("utf-8") if isinstance(proc.stdout, bytes) else proc.stdout
+        data = json.loads(raw, parse_constant=_invalid_number)
+        if not isinstance(data, dict):
+            raise TypeError("Expected a JSON object")
+        # Escaped unpaired surrogates and overflowing exponents pass json.loads
+        # but cannot be safely serialized by the MCP transport.
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise HiringCafeError("HiringCafe returned non-JSON output", exit_code=0) from exc
+    return data

@@ -16,18 +16,27 @@ class CliTests(unittest.TestCase):
     def test_native_package_runs_without_console_script(self) -> None:
         # Exercise the installed package in a real subprocess, without network
         # access or credentials. A missing session must retain exit code 4.
-        with tempfile.TemporaryDirectory() as config, patch.dict(
-            os.environ, {"VERCEL": "1", "HIRINGCAFE_CONFIG_HOME": config},
-        ), patch("hiringcafe_mcp.cli.shutil.which", return_value=None):
-            with self.assertRaises(HiringCafeError) as error:
-                run_json(["saved-jobs", "list", "--json"], timeout=10)
+        with (
+            tempfile.TemporaryDirectory() as config,
+            patch.dict(
+                os.environ,
+                {"VERCEL": "1", "HIRINGCAFE_CONFIG_HOME": config},
+            ),
+            patch("hiringcafe_mcp.cli.shutil.which", return_value=None),
+            self.assertRaises(HiringCafeError) as error,
+        ):
+            run_json(["saved-jobs", "list", "--json"], timeout=10)
         self.assertEqual(error.exception.exit_code, 4)
 
     def test_package_entrypoint_without_console_script(self) -> None:
-        with patch("hiringcafe_mcp.cli.shutil.which", return_value=None), patch(
-            "hiringcafe_mcp.cli.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 0, stdout='{"ok":true}', stderr=""),
-        ) as run, patch.dict(os.environ, {"VERCEL": "1"}):
+        with (
+            patch("hiringcafe_mcp.cli.shutil.which", return_value=None),
+            patch(
+                "hiringcafe_mcp.cli.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout='{"ok":true}', stderr=""),
+            ) as run,
+            patch.dict(os.environ, {"VERCEL": "1"}),
+        ):
             self.assertEqual(run_json(["count", "backend", "--json"]), {"ok": True})
             command = run.call_args.args[0]
             self.assertEqual(command[0], sys.executable)
@@ -51,18 +60,16 @@ class CliTests(unittest.TestCase):
     def test_maps_auth_error(self) -> None:
         td, bindir = self._fake_cli("echo 'login required' >&2; exit 4")
         self.addCleanup(td.cleanup)
-        with patch.dict(os.environ, {"PATH": bindir}):
-            with self.assertRaises(HiringCafeError) as ctx:
-                run_json(["saved-jobs", "list", "--json"])
+        with patch.dict(os.environ, {"PATH": bindir}), self.assertRaises(HiringCafeError) as ctx:
+            run_json(["saved-jobs", "list", "--json"])
         self.assertEqual(ctx.exception.exit_code, 4)
         self.assertIn("authentication required", str(ctx.exception).lower())
 
     def test_rejects_non_json(self) -> None:
         td, bindir = self._fake_cli("echo not-json")
         self.addCleanup(td.cleanup)
-        with patch.dict(os.environ, {"PATH": bindir}):
-            with self.assertRaises(HiringCafeError) as ctx:
-                run_json(["count", "backend", "--json"])
+        with patch.dict(os.environ, {"PATH": bindir}), self.assertRaises(HiringCafeError) as ctx:
+            run_json(["count", "backend", "--json"])
         self.assertIn("non-JSON", str(ctx.exception))
 
 

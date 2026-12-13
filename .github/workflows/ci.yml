@@ -1,22 +1,67 @@
 name: Adapter tests
-
 on:
   push:
-    branches: [main]
+    branches: [main, 'harden/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  unit:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          python-version: '3.11'
-      - name: Install adapter
-        run: pip install .
-      - name: Test local interface and diagnostics
-        run: python -m unittest discover -s tests -v
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.13.13'
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --no-dev --no-editable
+      - run: uv pip check
+      - name: Exercise installed adapter, stdio and streamable HTTP
+        run: .venv/bin/python -m unittest discover -s tests -v
+      - name: Static checks and build
+        if: matrix.python == '3.12'
+        run: |
+          uvx ruff@0.17.7 check src tests scripts api
+          uvx ruff@0.17.7 format --check src tests scripts api
+          uvx mypy@2.4.1 --python-executable .venv/bin/python src/hiringcafe_mcp
+          uv build
+      - name: Check pinned runtime dependencies
+        if: matrix.python == '3.12'
+        run: |
+          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt" >/dev/null
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
+      - name: Smoke test the Vercel entry point over loopback
+        if: matrix.python == '3.12'
+        run: |
+          export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
+          VERCEL=1 .venv/bin/python -m uvicorn api.index:app --port 8800 --no-access-log &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8800/health
+          .venv/bin/python -O scripts/smoke_http.py http://127.0.0.1:8800/mcp
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the non-root image with a read-only filesystem
+        run: |
+          docker build -f Dockerfile.vercel -t hiringcafe-test .
+          export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
+          docker run --detach --rm --name adapter --read-only --tmpfs /tmp -e MCP_ACCESS_TOKEN -p 127.0.0.1:8801:8000 hiringcafe-test
+          trap 'docker stop adapter' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8801/health
+          python3 scripts/smoke_http.py http://127.0.0.1:8801/mcp

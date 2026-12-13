@@ -8,25 +8,29 @@ descriptions from the same workspace I use to code.
 
 ## What it does
 
-- Search for jobs by keyword.
-- Read a full job description using its ID.
-- Count the jobs that match a search.
-- Read your saved jobs when you're signed in.
+- Search by keyword and see up to 10 matches alongside the total count.
+- Read a full job description using the ID from a search.
+- Count matches without fetching a list.
+- Read your saved jobs with a local HiringCafe session.
 
-The server uses the unofficial `hiringcafe-cli` package. It is read-only: it
-cannot submit applications, save jobs, or change stages on your saved-job board.
+The server uses the unofficial `hiringcafe-cli` package. It can read listings
+and saved jobs. It cannot apply, save a job or change its stage.
+
+## Get started
+
+[Connect over stdio](docs/README.md#get-started) with Python 3.11 or newer
+and [uv](https://docs.astral.sh/uv/). Public searches work without signing in.
+
+**Upgrading to 0.2**
+HTTP now requires a bearer token, including on localhost. Saved jobs are
+disabled over HTTP by default. Search accepts only `pages=1`. If you need
+different matches, narrow the query.
 
 ## Documentation
 
-[Start with the setup guide](docs/README.md#get-started) to install the server
-and connect it to Codex. You'll need Python 3.11 or newer and `uv`.
-
-The guide also covers:
-
-- [Available tools and input limits](docs/README.md#tools-and-input-limits)
+- [Tools and input limits](docs/README.md#tools-and-input-limits)
 - [Signing in to read saved jobs](docs/README.md#optional-account-access)
 - [Connecting over HTTP](docs/README.md#http-access)
 - [Deploying on Vercel](docs/README.md#vercel-deployment)
+- [Testing a release](docs/README.md#release-checks)
 - [Troubleshooting](docs/README.md#troubleshooting)
-
-This is an unofficial HiringCafe integration.

@@ -13,16 +13,31 @@ class ServerImportTests(unittest.TestCase):
             "version": 1,
             "query": {"searchState": {"searchQuery": "backend"}, "page": 0},
             "result": {
-                "totalCount": 200, "page": 0, "isLastPage": False,
-                "jobs": [{"id": str(i), "title": "Engineer", "source": "example",
-                          "publishedAt": "2026-10-01", "expired": False,
-                          "description": "x" * 10000} for i in range(25)],
+                "totalCount": 200,
+                "page": 0,
+                "isLastPage": False,
+                "jobs": [
+                    {
+                        "id": str(i),
+                        "title": "Engineer",
+                        "source": "example",
+                        "publishedAt": "2026-10-01",
+                        "expired": False,
+                        "description": "x" * 10000,
+                    }
+                    for i in range(25)
+                ],
             },
         }
         cache = ReadCache()
-        with patch.object(server, "_reads", cache), patch.object(
-            server, "run_json", return_value=envelope,
-        ) as cli:
+        with (
+            patch.object(server, "_reads", cache),
+            patch.object(
+                server,
+                "run_json",
+                return_value=envelope,
+            ) as cli,
+        ):
             first = server.search_jobs("backend")
             second = server.search_jobs("backend")
         cli.assert_called_once()
