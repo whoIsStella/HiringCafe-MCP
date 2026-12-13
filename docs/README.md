@@ -97,7 +97,8 @@ uv run --locked hiringcafe auth login --email YOU@example.com
 uv run --locked python scripts/smoke_stdio.py --saved-jobs
 ```
 
-The CLI owns credential storage. Keep its session outside the checkout, build
+The pinned CLI reads up to 20 board entries. This is separate from the
+25-result public search limit. The CLI owns credential storage. Keep its session outside the checkout, build
 context and logs. Saved-job results are never cached. Set
 `MCP_DISABLE_SAVED_JOBS=1` to block private reads on both transports.
 This setting takes precedence over the HTTP opt-in.

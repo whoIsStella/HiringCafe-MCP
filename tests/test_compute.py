@@ -1,10 +1,15 @@
 import asyncio
 import json
 import os
+import sys
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
+
+from hiringcafe_cli.session import SessionStore
 
 from hiringcafe_mcp.cache import ReadCache
 from hiringcafe_mcp.http import app
@@ -262,6 +267,41 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(status, code)
                 self.assertIn(b"no-store", headers[b"cache-control"])
+
+    async def test_opted_in_saved_read_refresh_and_revocation_with_offline_cli(self):
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "list_saved_jobs", "arguments": {}},
+        }
+        fixture = Path(__file__).with_name("saved_cli_fixture.py")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {
+                    "MCP_ACCESS_TOKEN": "secret",
+                    "MCP_ALLOW_SAVED_JOBS": "1",
+                    "MCP_DISABLE_SAVED_JOBS": "",
+                    "HIRINGCAFE_CONFIG_HOME": directory,
+                },
+            ),
+            patch("hiringcafe_mcp.cli._command", return_value=[sys.executable, str(fixture)]),
+        ):
+            store = SessionStore(Path(directory) / "session.json")
+            store.save("synthetic")
+            status, raw = await request(body=body, token="secret")
+            self.assertEqual(status, 200)
+            result = json.loads(raw)["result"]["structuredContent"]
+            self.assertEqual(result["jobs"][0]["id"], "job-1")
+            self.assertEqual(result["jobs"][0]["stage"], "interviewing")
+            self.assertNotIn(b"synthetic", raw)
+            store.save("expired")
+            status, raw = await request(body=body, token="secret")
+            result = json.loads(raw)["result"]["structuredContent"]
+            self.assertEqual(result["exit_code"], 5)
+            self.assertNotIn(b"job-1", raw)
 
     async def test_saved_jobs_require_explicit_http_opt_in(self):
         params = {
