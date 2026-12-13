@@ -61,7 +61,17 @@ jobs:
         run: |
           docker build -f Dockerfile.vercel -t hiringcafe-test .
           export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
-          docker run --detach --rm --name adapter --read-only --tmpfs /tmp -e MCP_ACCESS_TOKEN -p 127.0.0.1:8801:8000 hiringcafe-test
-          trap 'docker stop adapter' EXIT
-          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8801/health
+          docker run --detach --name adapter --read-only --tmpfs /tmp \
+            --health-interval=1s --health-start-period=2s --health-retries=12 \
+            -e MCP_ACCESS_TOKEN -p 127.0.0.1:8801:8000 hiringcafe-test
+          trap 'docker logs adapter; docker rm -f adapter' EXIT
+          # The published port can accept a connection before Uvicorn is listening.
+          for attempt in {1..20}; do
+            health="$(docker inspect -f '{{.State.Health.Status}}' adapter)"
+            if [ "$health" = healthy ]; then break; fi
+            if [ "$health" != starting ]; then exit 1; fi
+            sleep 1
+          done
+          test "$health" = healthy
+          curl --fail --max-time 5 http://127.0.0.1:8801/health
           python3 scripts/smoke_http.py http://127.0.0.1:8801/mcp
