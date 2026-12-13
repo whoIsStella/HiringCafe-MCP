@@ -2,15 +2,15 @@
 
 import json
 import os
+import secrets
 import subprocess
 import unittest
-from unittest.mock import patch
-
-from hiringcafe_cli import build_parser
+from unittest.mock import call, patch
 
 from hiringcafe_mcp import server
 from hiringcafe_mcp.cache import ReadCache
 from hiringcafe_mcp.cli import HiringCafeError, run_json
+from hiringcafe_mcp.operations import Bucket
 
 
 def page(number, ids, last=False):
@@ -37,9 +37,11 @@ def page(number, ids, last=False):
 
 class ToolTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("hiringcafe_mcp.server._public", Bucket(30, 1)))
+        self.enterContext(patch("hiringcafe_mcp.http._requests", Bucket(60, 2)))
         self.cache = ReadCache()
         self.enterContext(patch.object(server, "_reads", self.cache))
-        self.cli = self.enterContext(patch.object(server, "run_json"))
+        self.cli = self.enterContext(patch.object(server, "read"))
 
     def test_only_supported_page_and_exact_public_links(self):
         envelope = page(0, range(10))
@@ -56,10 +58,7 @@ class ToolTests(unittest.TestCase):
         self.assertLess(self.cache.size, 5000)
         self.assertEqual(server.search_jobs("engineer")["result"], result)
         self.cli.assert_called_once()
-        parsed = build_parser().parse_args(self.cli.call_args.args[0])
-        self.assertEqual(
-            (parsed.page, parsed.pages, parsed.query, parsed.json), (0, 1, "engineer", True)
-        )
+        self.cli.assert_called_once_with("search", "engineer", limit=25, timeout=90)
 
     def test_broken_page_does_not_look_like_success(self):
         for bad in [
@@ -100,6 +99,11 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(r["result"]["jobs"][0]["id"], expected)
         self.assertEqual(self.cli.call_count, 3)
 
+    def test_private_reads_can_be_disabled_even_for_a_tunneled_stdio_session(self):
+        with patch.dict(os.environ, {"MCP_DISABLE_SAVED_JOBS": "1", "MCP_ALLOW_SAVED_JOBS": "1"}):
+            self.assertIn("disabled", server.list_saved_jobs()["error"])
+        self.cli.assert_not_called()
+
     def test_saved_jobs_never_retained(self):
         self.cli.return_value = {"version": 1, "jobs": [{"id": "private"}]}
         for _ in range(2):
@@ -120,13 +124,14 @@ class ToolTests(unittest.TestCase):
         server.search_jobs("--no-cache")
         server.count_jobs("--json")
         server.show_job("--help")
-        search, count, detail = [
-            build_parser().parse_args(c.args[0]) for c in self.cli.call_args_list
-        ]
-        self.assertEqual(search.query, "--no-cache")
-        self.assertFalse(search.no_cache)
-        self.assertEqual(count.query, "--json")
-        self.assertEqual(detail.object_id, "--help")
+        self.assertEqual(
+            self.cli.call_args_list,
+            [
+                call("search", "--no-cache", limit=25, timeout=90),
+                call("count", "--json", limit=1, timeout=60),
+                call("job", "--help", limit=1, timeout=60),
+            ],
+        )
 
     def test_malformed_or_oversized_output_is_not_a_job(self):
         self.cli.side_effect = [
@@ -146,13 +151,16 @@ class ToolTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
-    @patch.dict(os.environ, {"MCP_ACCESS_TOKEN": "private", "HIRINGCAFE_PASSWORD": "private"})
     @patch("hiringcafe_mcp.cli.subprocess.run")
     def test_private_values_do_not_reach_child_or_diagnostics(self, run):
-        run.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr="account private")
+        marker = secrets.token_hex(12)
+        self.enterContext(
+            patch.dict(os.environ, {"MCP_ACCESS_TOKEN": marker, "HIRINGCAFE_PASSWORD": marker})
+        )
+        run.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr=f"account {marker}")
         with self.assertRaises(HiringCafeError) as error:
             run_json(["count", "--json", "--", "test"])
-        self.assertNotIn("private", str(error.exception))
+        self.assertNotIn(marker, str(error.exception))
         kwargs = run.call_args.kwargs
         self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
         self.assertNotIn("MCP_ACCESS_TOKEN", kwargs["env"])

@@ -16,9 +16,14 @@ from mcp.client.streamable_http import streamable_http_client
 from hiringcafe_mcp import server
 from hiringcafe_mcp.cache import ReadCache
 from hiringcafe_mcp.http import app
+from hiringcafe_mcp.operations import Bucket
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch("hiringcafe_mcp.server._public", Bucket(30, 1)))
+        self.enterContext(patch("hiringcafe_mcp.http._requests", Bucket(60, 2)))
+
     async def check_contract(self, client):
         info = await client.initialize()
         self.assertEqual(info.server_info.name, "HiringCafe")
@@ -31,6 +36,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(tool.annotations.read_only_hint)
             self.assertFalse(tool.annotations.destructive_hint)
             self.assertIsNotNone(tool.output_schema)
+        search = next(t for t in listing.tools if t.name == "search_jobs")
+        limit = search.input_schema["properties"]["limit"]
+        self.assertEqual((limit["minimum"], limit["maximum"], limit["default"]), (1, 25, 25))
+        for invalid in [True, 0, 26, "25", 1.5]:
+            reply = await client.call_tool("search_jobs", {"query": "test", "limit": invalid})
+            self.assertTrue(reply.is_error or reply.structured_content.get("ok") is False)
         unsupported = await client.call_tool("search_jobs", {"query": "test", "pages": 2})
         self.assertFalse(unsupported.is_error)
         self.assertFalse(unsupported.structured_content["paginationSupported"])
@@ -66,7 +77,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             patch.object(server, "_reads", ReadCache()),
             patch.object(
                 server,
-                "run_json",
+                "read",
                 side_effect=[search, {"job": {**row, "description": "Full text"}}, {"count": 1}],
             ) as run,
         ):

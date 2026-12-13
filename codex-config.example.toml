@@ -2,5 +2,7 @@
 [mcp_servers.hiringcafe]
 command = "uv"
 args = ["run", "--locked", "--project", "/ABSOLUTE/PATH/HiringCafe-MCP", "hiringcafe-mcp"]
+# For a managed proxy, forward only the settings the client actually needs.
+# env_vars = ["HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"]
 startup_timeout_sec = 20
 tool_timeout_sec = 110

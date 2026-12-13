@@ -50,17 +50,35 @@ class CliTests(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return td, td.name
 
+    def test_other_path_entries_cannot_override_the_credential_reader(self):
+        td, bindir = self._fake_cli("exit 99")
+        self.addCleanup(td.cleanup)
+        with (
+            tempfile.TemporaryDirectory() as config,
+            patch.dict(os.environ, {"PATH": bindir, "HIRINGCAFE_CONFIG_HOME": config}),
+            self.assertRaises(HiringCafeError) as error,
+        ):
+            run_json(["saved-jobs", "list", "--json"], timeout=10)
+        self.assertEqual(error.exception.exit_code, 4)
+
     def test_parses_json(self) -> None:
         td, bindir = self._fake_cli("printf '%s\\n' '{\"jobs\":[{\"id\":1}]}'")
         self.addCleanup(td.cleanup)
-        with patch.dict(os.environ, {"PATH": bindir}):
+        with (
+            patch.dict(os.environ, {"PATH": bindir}),
+            patch("hiringcafe_mcp.cli.sys.executable", str(Path(bindir) / "python")),
+        ):
             result = run_json(["search", "backend", "--json"])
         self.assertEqual(result["jobs"][0]["id"], 1)
 
     def test_maps_auth_error(self) -> None:
         td, bindir = self._fake_cli("echo 'login required' >&2; exit 4")
         self.addCleanup(td.cleanup)
-        with patch.dict(os.environ, {"PATH": bindir}), self.assertRaises(HiringCafeError) as ctx:
+        with (
+            patch.dict(os.environ, {"PATH": bindir}),
+            patch("hiringcafe_mcp.cli.sys.executable", str(Path(bindir) / "python")),
+            self.assertRaises(HiringCafeError) as ctx,
+        ):
             run_json(["saved-jobs", "list", "--json"])
         self.assertEqual(ctx.exception.exit_code, 4)
         self.assertIn("authentication required", str(ctx.exception).lower())
@@ -68,7 +86,11 @@ class CliTests(unittest.TestCase):
     def test_rejects_non_json(self) -> None:
         td, bindir = self._fake_cli("echo not-json")
         self.addCleanup(td.cleanup)
-        with patch.dict(os.environ, {"PATH": bindir}), self.assertRaises(HiringCafeError) as ctx:
+        with (
+            patch.dict(os.environ, {"PATH": bindir}),
+            patch("hiringcafe_mcp.cli.sys.executable", str(Path(bindir) / "python")),
+            self.assertRaises(HiringCafeError) as ctx,
+        ):
             run_json(["count", "backend", "--json"])
         self.assertIn("non-JSON", str(ctx.exception))
 

@@ -28,6 +28,9 @@ jobs:
       - run: uv pip check
       - name: Exercise installed adapter, stdio and streamable HTTP
         run: .venv/bin/python -m unittest discover -s tests -v
+      - name: Scan tracked files for secrets
+        if: matrix.python == '3.12'
+        run: git ls-files -z | xargs -0 uvx --from detect-secrets@1.5.0 detect-secrets-hook
       - name: Static checks and build
         if: matrix.python == '3.12'
         run: |
@@ -40,15 +43,35 @@ jobs:
         run: |
           uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt" >/dev/null
           uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
-      - name: Smoke test the Vercel entry point over loopback
+      - name: Stress the cache and test a local install and rollback
+        if: matrix.python == '3.12'
+        run: |
+          .venv/bin/python scripts/benchmark.py
+          root="$RUNNER_TEMP/hiringcafe"
+          .venv/bin/python scripts/local_release.py install --root "$root"
+          first="$(readlink "$root/current")"
+          .venv/bin/python scripts/local_release.py install --root "$root"
+          test "$first" != "$(readlink "$root/current")"
+          .venv/bin/python scripts/local_release.py rollback --root "$root"
+          test "$first" = "$(readlink "$root/current")"
+      - name: Smoke test the local HTTP entry point
         if: matrix.python == '3.12'
         run: |
           export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
-          VERCEL=1 .venv/bin/python -m uvicorn api.index:app --port 8800 --no-access-log &
+          MCP_TRANSPORT=streamable-http MCP_PORT=8800 .venv/bin/hiringcafe-mcp &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8800/health
           .venv/bin/python -O scripts/smoke_http.py http://127.0.0.1:8800/mcp
+
+      - name: Keep the release candidate for review
+        if: matrix.python == '3.12' && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hiringcafe-mcp-local-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
 
   container:
     runs-on: ubuntu-latest
@@ -59,7 +82,7 @@ jobs:
           persist-credentials: false
       - name: Test the non-root image with a read-only filesystem
         run: |
-          docker build -f Dockerfile.vercel -t hiringcafe-test .
+          docker build -t hiringcafe-test .
           export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
           docker run --detach --name adapter --read-only --tmpfs /tmp \
             --health-interval=1s --health-start-period=2s --health-retries=12 \

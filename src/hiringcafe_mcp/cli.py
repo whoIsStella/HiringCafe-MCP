@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 # The CLI limits each external response to 8 MiB. Check its serialized output
@@ -65,13 +66,14 @@ class HiringCafeError(RuntimeError):
 
 
 def _command() -> list[str]:
-    binary = shutil.which("hiringcafe")
+    # Saved-job reads must never execute a different CLI from the caller's PATH.
+    binary = shutil.which("hiringcafe", path=str(Path(sys.executable).parent))
     if binary:
         return [binary]
     # Native Python deployments can bundle packages without console scripts.
     if importlib.util.find_spec("hiringcafe_cli") is None:
         raise HiringCafeError("hiringcafe executable not found; install hiringcafe-cli==0.2.1")
-    return [sys.executable, "-c", "from hiringcafe_cli import main; main()"]
+    return [sys.executable, "-P", "-c", "from hiringcafe_cli import main; main()"]
 
 
 def _safe_detail(stderr: str | bytes) -> str:

@@ -9,6 +9,8 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic
 from typing import Any
 
+from .operations import metrics
+
 
 class ReadCache:
     def __init__(
@@ -42,6 +44,7 @@ class ReadCache:
                     del self.entries[old]
                     self.size -= size
             if not bypass and key in self.entries:
+                metrics.add("cache_hits")
                 self.entries.move_to_end(key)
                 return deepcopy(self.entries[key][1])
             # A fresh read can join another fresh read, never a normal read.
@@ -50,7 +53,9 @@ class ReadCache:
             owner = future is None
             if future is None:
                 if not self.workers.acquire(blocking=False):
+                    metrics.add("busy")
                     return {"ok": False, "error": "Server busy; retry later", "retry_after": 5}
+                metrics.add("bypasses" if bypass else "cache_misses")
                 future = self.pending[pending_key] = Future()
                 if bypass:
                     if key in self.entries:
@@ -59,6 +64,7 @@ class ReadCache:
                     # not join that older load or let it refill the cache.
                     self.pending.pop((*key, False), None)
         if not owner:
+            metrics.add("coalesced")
             try:
                 return deepcopy(future.result(timeout=wait))
             except TimeoutError:
@@ -73,6 +79,7 @@ class ReadCache:
                     not bypass
                     and self.pending.get(pending_key) is future
                     and size <= self.max_bytes
+                    and not (isinstance(value, dict) and "retry_after" in value)
                 ):
                     ttl = (
                         self.error_ttl

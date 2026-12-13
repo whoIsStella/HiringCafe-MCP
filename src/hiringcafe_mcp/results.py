@@ -9,7 +9,7 @@ from .cli import HiringCafeError
 
 Result = dict[str, Any]
 MAX_RESULT_BYTES = 512 * 1024
-MAX_JOBS = 20
+MAX_JOBS = 25
 _JOB_FIELDS = (
     "objectID",
     "id",
@@ -91,7 +91,10 @@ def normalize(command: str, data: Result, *, object_id: str = "") -> Result:
     if not isinstance(data, dict) or data.get("ok") is False or data.get("version", 1) != 1:
         raise HiringCafeError("Unexpected HiringCafe response")
     if command == "search":
-        data = _compact_search(data)
+        # Old unversioned summaries without a page size used a 20-row cap.
+        body = data.get("result", data)
+        modern = isinstance(body, dict) and "pageSize" in body
+        data = _compact_search(data, MAX_JOBS if modern else 20)
         result = data.get("result", data)
         if "result" in data and not (
             _count(result.get("page"))

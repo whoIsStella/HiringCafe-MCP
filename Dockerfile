@@ -1,4 +1,4 @@
-# For self-hosting. Vercel runs api/index.py directly.
+# For local HTTP clients. Publish the port on loopback only.
 FROM python:3.12-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv
 WORKDIR /app

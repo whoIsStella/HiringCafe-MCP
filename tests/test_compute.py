@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from hiringcafe_mcp.cache import ReadCache
 from hiringcafe_mcp.http import app
+from hiringcafe_mcp.operations import Bucket
 from hiringcafe_mcp.server import _http_request
 
 
@@ -146,11 +147,34 @@ async def request(
 
 
 class HttpTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch("hiringcafe_mcp.server._public", Bucket(30, 1)))
+        self.enterContext(patch("hiringcafe_mcp.http._requests", Bucket(60, 2)))
+
+    async def test_metrics_are_private_and_rate_limit_reports_retry(self):
+        with (
+            patch.dict(os.environ, {"MCP_ACCESS_TOKEN": "local-token"}),
+            patch("hiringcafe_mcp.http._requests", Bucket(1, 1, lambda: 0.0)),
+        ):
+            self.assertEqual((await request("GET", path="/metrics"))[0], 401)
+            status, body, headers = await request(
+                "GET", path="/metrics", token="local-token", with_headers=True
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("counts", json.loads(body))
+            self.assertNotIn(b"local-token", body)
+            self.assertIn(b"no-store", headers[b"cache-control"])
+            status, body, headers = await request(token="local-token", with_headers=True)
+            self.assertEqual(status, 429)
+            self.assertEqual(headers[b"retry-after"], b"1")
+            self.assertEqual(json.loads(body)["retry_after"], 1)
+            self.assertEqual((await request("GET", path="/health"))[0], 200)
+
     async def test_get_never_opens_sse(self):
         self.assertEqual((await request("GET"))[0], 405)
 
     async def test_health_does_not_execute_cli(self):
-        with patch("hiringcafe_mcp.server.run_json") as cli:
+        with patch("hiringcafe_mcp.server.read") as cli:
             self.assertEqual((await request("GET", "/health"))[0], 200)
             cli.assert_not_called()
 
@@ -205,7 +229,7 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
                 ("show_job", {"object_id": "123"}),
                 ("list_saved_jobs", {}),
             ]:
-                with patch("hiringcafe_mcp.server.run_json", return_value={"ok": True}) as cli:
+                with patch("hiringcafe_mcp.server.read", return_value={"ok": True}) as cli:
                     status, body = await request(
                         body={
                             "jsonrpc": "2.0",
@@ -251,7 +275,7 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
                 os.environ,
                 {"VERCEL": "1", "MCP_ACCESS_TOKEN": "secret", "MCP_ALLOW_SAVED_JOBS": ""},
             ),
-            patch("hiringcafe_mcp.server.run_json") as cli,
+            patch("hiringcafe_mcp.server.read") as cli,
         ):
             status, raw, headers = await request(body=params, token="secret", with_headers=True)
             self.assertEqual(status, 200)

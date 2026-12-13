@@ -1,36 +1,44 @@
 # HiringCafe MCP
 
-HiringCafe MCP connects [HiringCafe](https://hiringcafe.com) to Codex and other
-apps that support the Model Context Protocol (MCP).
-
-I made it for my own job search. I wanted to look up roles and read job
+Search [HiringCafe](https://hiringcafe.com) from Codex or another MCP client.
+I made this for my own job search so I could compare roles and read full job
 descriptions from the same workspace I use to code.
 
-## What it does
+The server runs locally over stdio. You can search, count matches and read a
+listing without an account. It can also read your saved jobs if you sign in
+locally. It cannot apply for jobs or change your board.
 
-- Search by keyword and see up to 10 matches alongside the total count.
-- Read a full job description using the ID from a search.
-- Count matches without fetching a list.
-- Read your saved jobs with a local HiringCafe session.
+## Quick start
 
-The server uses the unofficial `hiringcafe-cli` package. It can read listings
-and saved jobs. It cannot apply, save a job or change its stage.
+Install [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. From the
+repository root, run the following commands to install and check the server.
 
-## Get started
+```sh
+uv sync --locked
+uv run --locked python scripts/smoke_stdio.py
+```
 
-[Connect over stdio](docs/README.md#get-started) with Python 3.11 or newer
-and [uv](https://docs.astral.sh/uv/). Public searches work without signing in.
+Copy [the Codex configuration](codex-config.example.toml) into your client
+settings and replace the checkout path. Try “Find 25 backend engineering jobs
+and show me the full description for the last one.”
 
-**Upgrading to 0.2**
-HTTP now requires a bearer token, including on localhost. Saved jobs are
-disabled over HTTP by default. Search accepts only `pages=1`. If you need
-different matches, narrow the query.
+## What changed in 0.3
+
+One search can return **up to 25 unique listings**. Set `limit` from 1 to 25.
+The total count can be much higher. HiringCafe's public search has no next
+page, so refine the query when you want different results.
+
+The server uses the public MCP transport and parsers from the unofficial
+`hiringcafe-cli` package. Only saved-job reads start the CLI. No hosted
+deployment or browser extension is required for local use.
 
 ## Documentation
 
+- [Install, upgrade and roll back](docs/README.md#local-releases)
 - [Tools and input limits](docs/README.md#tools-and-input-limits)
-- [Signing in to read saved jobs](docs/README.md#optional-account-access)
-- [Connecting over HTTP](docs/README.md#http-access)
-- [Deploying on Vercel](docs/README.md#vercel-deployment)
-- [Testing a release](docs/README.md#release-checks)
-- [Troubleshooting](docs/README.md#troubleshooting)
+- [Saved jobs and account access](docs/README.md#optional-account-access)
+- [HTTP and Docker](docs/README.md#http-access)
+- [ChatGPT connectivity](docs/README.md#chatgpt-connectivity)
+- [Monitoring and limits](docs/README.md#monitoring-and-limits)
+- [Release checks](docs/README.md#release-checks)
+- [Changes](CHANGELOG.md) and [contributing](CONTRIBUTING.md)

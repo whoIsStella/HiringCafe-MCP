@@ -3,8 +3,14 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from hiringcafe_mcp.operations import Bucket
+
 
 class ServerImportTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("hiringcafe_mcp.server._public", Bucket(30, 1)))
+        self.enterContext(patch("hiringcafe_mcp.http._requests", Bucket(60, 2)))
+
     def test_cli_envelope_is_compacted_before_caching(self) -> None:
         from hiringcafe_mcp import server
         from hiringcafe_mcp.cache import ReadCache
@@ -34,7 +40,7 @@ class ServerImportTests(unittest.TestCase):
             patch.object(server, "_reads", cache),
             patch.object(
                 server,
-                "run_json",
+                "read",
                 return_value=envelope,
             ) as cli,
         ):

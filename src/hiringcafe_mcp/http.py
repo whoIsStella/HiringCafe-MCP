@@ -7,7 +7,10 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, Response
 from starlette.types import Message, Receive, Scope, Send
 
+from .operations import Bucket, metrics
 from .server import _http_request, mcp
+
+_requests = Bucket(burst=60, per_second=2)
 
 
 def access_token() -> str:
@@ -20,11 +23,13 @@ def access_token() -> str:
 def _check_request(scope: Scope) -> Response | None:
     if scope["path"] in ("/", "/health"):
         return JSONResponse({"service": "HiringCafe MCP", "status": "ok"})
-    if scope["path"] not in ("/mcp", "/mcp/", "/api/index", "/api/index.py"):
+    diagnostics = scope["path"] == "/metrics"
+    if not diagnostics and scope["path"] not in ("/mcp", "/mcp/", "/api/index", "/api/index.py"):
         return Response(status_code=404)
-    if scope["method"] != "POST":
+    allowed = "GET" if diagnostics else "POST"
+    if scope["method"] != allowed:
         # No unsolicited events. Never hold open a standalone SSE connection.
-        return Response(status_code=405, headers={"Allow": "POST"})
+        return Response(status_code=405, headers={"Allow": allowed})
 
     token = access_token()
     if not token:
@@ -38,7 +43,17 @@ def _check_request(scope: Scope) -> Response | None:
     if len(auth) != 1 or not hmac.compare_digest(
         auth[0].encode("latin1"), b"Bearer " + token.encode()
     ):
+        metrics.add("unauthorized")
         return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    if delay := _requests.delay():
+        metrics.add("http_throttled")
+        return JSONResponse(
+            {"error": "Too many requests", "retry_after": delay},
+            status_code=429,
+            headers={"Retry-After": str(delay)},
+        )
+    if diagnostics:
+        return JSONResponse(metrics.snapshot())
     return None
 
 

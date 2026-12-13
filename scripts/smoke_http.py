@@ -20,7 +20,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def check(endpoint, token, live_query=None):
+def check(endpoint, token, live_query=None, min_results=1):
     url = urlsplit(endpoint)
     local = url.hostname in {"localhost", "127.0.0.1", "::1"}
     require(
@@ -35,7 +35,7 @@ def check(endpoint, token, live_query=None):
         "Set MCP_ACCESS_TOKEN to a nonempty ASCII token without spaces",
     )
 
-    def request(method="POST", payload=None, authenticated=True):
+    def request(method="POST", payload=None, authenticated=True, path=endpoint):
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -43,7 +43,7 @@ def check(endpoint, token, live_query=None):
         if authenticated:
             headers["Authorization"] = "Bearer " + token
         req = Request(
-            endpoint,
+            path,
             method=method,
             headers=headers,
             data=json.dumps(payload).encode() if payload is not None else None,
@@ -104,29 +104,41 @@ def check(endpoint, token, live_query=None):
         )
     for name, key in [("search_jobs", "query"), ("count_jobs", "query"), ("show_job", "object_id")]:
         require(call(name, {key: ""}).get("ok") is False, f"{name}: empty input accepted")
-    print("PASS: HTTP auth, limits, initialize, concurrent discovery, validation and no SSE")
+    metrics_url = endpoint.rstrip("/").removesuffix("/mcp") + "/metrics"
+    require(
+        request("GET", authenticated=False, path=metrics_url)[0] == 401, "Metrics must be private"
+    )
+    status, body = request("GET", path=metrics_url)
+    require(status == 200 and "counts" in json.loads(body), "Missing private metrics")
+    print(
+        "PASS: HTTP auth, private metrics, limits, initialize, concurrent discovery, validation and no SSE"
+    )
     if live_query:
         search = call("search_jobs", {"query": live_query, "no_cache": True})
         require(search.get("ok") is not False, "Upstream search failed")
         jobs = search["result"]["jobs"]
-        require(jobs, "No matches to verify. Choose a broader live query")
+        require(
+            min_results <= len(jobs) <= 25 and len({j["id"] for j in jobs}) == len(jobs),
+            "Not enough distinct matches or unexpected result size",
+        )
         count = call("count_jobs", {"query": live_query})
         require(type(count.get("count")) is int and count["count"] > 0, "Upstream count failed")
-        detail = call("show_job", {"object_id": jobs[0]["id"]}).get("job", {})
+        detail = call("show_job", {"object_id": jobs[-1]["id"]}).get("job", {})
         require(
-            detail.get("id") == jobs[0]["id"] and detail.get("description"),
+            detail.get("id") == jobs[-1]["id"] and detail.get("description"),
             "Upstream detail lookup failed",
         )
-        print("PASS: live search, count and matching job detail")
+        print(f"PASS: live search, {len(jobs)} distinct jobs, count and matching final detail")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("endpoint", help="Full /mcp URL")
     parser.add_argument("--live-query", help="Optional public search, count and detail check")
+    parser.add_argument("--min-results", type=int, default=1, choices=range(1, 26))
     args = parser.parse_args()
     try:
-        check(args.endpoint, os.getenv("MCP_ACCESS_TOKEN"), args.live_query)
+        check(args.endpoint, os.getenv("MCP_ACCESS_TOKEN"), args.live_query, args.min_results)
     except RuntimeError as exc:
         sys.exit(f"FAIL: {exc}")
     except (URLError, OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
