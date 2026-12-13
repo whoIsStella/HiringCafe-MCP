@@ -1,22 +1,100 @@
 name: Adapter tests
-
 on:
   push:
-    branches: [main]
+    branches: [main, 'harden/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  unit:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          python-version: '3.11'
-      - name: Install adapter
-        run: pip install .
-      - name: Test local interface and diagnostics
-        run: python -m unittest discover -s tests -v
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.13.13'
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --no-dev --no-editable
+      - run: uv pip check
+      - name: Exercise installed adapter, stdio and streamable HTTP
+        run: .venv/bin/python -m unittest discover -s tests -v
+      - name: Scan tracked files for secrets
+        if: matrix.python == '3.12'
+        run: git ls-files -z | xargs -0 uvx --from detect-secrets@1.5.0 detect-secrets-hook
+      - name: Static checks and build
+        if: matrix.python == '3.12'
+        run: |
+          uvx ruff@0.17.7 check src tests scripts api
+          uvx ruff@0.17.7 format --check src tests scripts api
+          uvx mypy@2.4.1 --python-executable .venv/bin/python src/hiringcafe_mcp
+          uv build
+      - name: Check pinned runtime dependencies
+        if: matrix.python == '3.12'
+        run: |
+          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt" >/dev/null
+          uvx pip-audit@2.10.1 --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
+      - name: Stress the cache and test a local install and rollback
+        if: matrix.python == '3.12'
+        run: |
+          .venv/bin/python scripts/benchmark.py
+          root="$RUNNER_TEMP/hiringcafe"
+          .venv/bin/python scripts/local_release.py install --root "$root"
+          first="$(readlink "$root/current")"
+          .venv/bin/python scripts/local_release.py install --root "$root"
+          test "$first" != "$(readlink "$root/current")"
+          .venv/bin/python scripts/local_release.py rollback --root "$root"
+          test "$first" = "$(readlink "$root/current")"
+      - name: Smoke test the local HTTP entry point
+        if: matrix.python == '3.12'
+        run: |
+          export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
+          MCP_TRANSPORT=streamable-http MCP_PORT=8800 .venv/bin/hiringcafe-mcp &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8800/health
+          .venv/bin/python -O scripts/smoke_http.py http://127.0.0.1:8800/mcp
+
+      - name: Keep the release candidate for review
+        if: matrix.python == '3.12' && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hiringcafe-mcp-local-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the non-root image with a read-only filesystem
+        run: |
+          docker build -t hiringcafe-test .
+          export MCP_ACCESS_TOKEN="$(openssl rand -hex 32)"
+          docker run --detach --name adapter --read-only --tmpfs /tmp \
+            --health-interval=1s --health-start-period=2s --health-retries=12 \
+            -e MCP_ACCESS_TOKEN -p 127.0.0.1:8801:8000 hiringcafe-test
+          trap 'docker logs adapter; docker rm -f adapter' EXIT
+          # The published port can accept a connection before Uvicorn is listening.
+          for attempt in {1..20}; do
+            health="$(docker inspect -f '{{.State.Health.Status}}' adapter)"
+            if [ "$health" = healthy ]; then break; fi
+            if [ "$health" != starting ]; then exit 1; fi
+            sleep 1
+          done
+          test "$health" = healthy
+          curl --fail --max-time 5 http://127.0.0.1:8801/health
+          python3 scripts/smoke_http.py http://127.0.0.1:8801/mcp

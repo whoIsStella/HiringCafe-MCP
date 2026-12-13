@@ -3,8 +3,14 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from hiringcafe_mcp.operations import Bucket
+
 
 class ServerImportTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("hiringcafe_mcp.server._public", Bucket(30, 1)))
+        self.enterContext(patch("hiringcafe_mcp.http._requests", Bucket(60, 2)))
+
     def test_cli_envelope_is_compacted_before_caching(self) -> None:
         from hiringcafe_mcp import server
         from hiringcafe_mcp.cache import ReadCache
@@ -13,16 +19,31 @@ class ServerImportTests(unittest.TestCase):
             "version": 1,
             "query": {"searchState": {"searchQuery": "backend"}, "page": 0},
             "result": {
-                "totalCount": 200, "page": 0, "isLastPage": False,
-                "jobs": [{"id": str(i), "title": "Engineer", "source": "example",
-                          "publishedAt": "2026-10-01", "expired": False,
-                          "description": "x" * 10000} for i in range(25)],
+                "totalCount": 200,
+                "page": 0,
+                "isLastPage": False,
+                "jobs": [
+                    {
+                        "id": str(i),
+                        "title": "Engineer",
+                        "source": "example",
+                        "publishedAt": "2026-10-01",
+                        "expired": False,
+                        "description": "x" * 10000,
+                    }
+                    for i in range(25)
+                ],
             },
         }
         cache = ReadCache()
-        with patch.object(server, "_reads", cache), patch.object(
-            server, "run_json", return_value=envelope,
-        ) as cli:
+        with (
+            patch.object(server, "_reads", cache),
+            patch.object(
+                server,
+                "read",
+                return_value=envelope,
+            ) as cli,
+        ):
             first = server.search_jobs("backend")
             second = server.search_jobs("backend")
         cli.assert_called_once()

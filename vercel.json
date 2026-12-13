@@ -1,11 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {"deploymentEnabled": false},
   "framework": null,
   "fluid": true,
   "functions": {
     "api/index.py": {
       "maxDuration": 120,
-      "excludeFiles": "{tests/**,.github/**,dist/**,Dockerfile.vercel}"
+      "excludeFiles": "{tests/**,.github/**,dist/**,Dockerfile}"
     }
   },
   "routes": [

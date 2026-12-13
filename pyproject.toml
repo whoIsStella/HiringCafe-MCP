@@ -4,13 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hiringcafe-mcp-local"
-version = "0.1.0"
+version = "0.3.0"
 description = "Read-only MCP adapter for the unofficial hiringcafe-cli"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "hiringcafe-cli==0.1.5",
+  "hiringcafe-cli==0.2.1",
   "mcp==2.3.0",
+  "pydantic>=2.12,<3",
   "starlette>=1.7,<2",
   "uvicorn>=0.54,<1",
 ]
@@ -20,3 +21,14 @@ hiringcafe-mcp = "hiringcafe_mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hiringcafe_mcp"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[[tool.mypy.overrides]]
+module = ["hiringcafe_cli.http_client", "hiringcafe_cli.mcp"]
+follow_untyped_imports = true
